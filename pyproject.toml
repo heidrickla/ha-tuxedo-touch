@@ -1,3 +1,13 @@
+[project]
+name = "ha-tuxedo-touch"
+# Kept equal to manifest.json; tools/validate_local.py checks.
+version = "0.10.2"
+description = "Home Assistant integration for the Honeywell Tuxedo Touch alarm keypad."
+# Home Assistant 2026.x requires 3.14; [tool.mypy] pins the same version.
+# The integration's own requirements live in manifest.json (none today).
+requires-python = ">=3.14"
+dependencies = []
+
 [tool.ruff]
 line-length = 88
 target-version = "py313"
