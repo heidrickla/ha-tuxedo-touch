@@ -12,8 +12,9 @@ on:
       - main
 
 # Least privilege: nothing here writes to the repo, publishes, or comments on a PR,
-# so no token scope is needed at all.
-permissions: {}
+# so the token needs only read access to the repository.
+permissions:
+  contents: read
 
 # A push that supersedes an in-flight run makes that run's answer irrelevant -- and
 # worse, a stale red can arrive AFTER a newer green and be believed. Cancelling frees

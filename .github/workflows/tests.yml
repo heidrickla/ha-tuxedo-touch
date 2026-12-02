@@ -6,7 +6,8 @@ on:
   workflow_dispatch:
 
 # Nothing here writes to the repo, publishes, or comments on a PR.
-permissions: {}
+permissions:
+  contents: read
 
 # A push that supersedes an in-flight run makes that run's answer irrelevant;
 # cancelling it leaves the newest answer as the only one.
