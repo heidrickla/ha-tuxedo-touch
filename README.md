@@ -2,11 +2,13 @@
 
 [![HACS](https://img.shields.io/badge/HACS-Default-41BDF5.svg)](https://github.com/hacs/integration) [![GitHub Release](https://img.shields.io/github/release/heidrickla/ha-tuxedo-touch.svg)](https://github.com/heidrickla/ha-tuxedo-touch/releases) [![License](https://img.shields.io/github/license/heidrickla/ha-tuxedo-touch.svg)](LICENSE) [![Validate](https://github.com/heidrickla/ha-tuxedo-touch/actions/workflows/validate.yml/badge.svg)](https://github.com/heidrickla/ha-tuxedo-touch/actions/workflows/validate.yml) [![Tests](https://github.com/heidrickla/ha-tuxedo-touch/actions/workflows/tests.yml/badge.svg)](https://github.com/heidrickla/ha-tuxedo-touch/actions/workflows/tests.yml)
 
-Local (no cloud) Home Assistant custom integration for the Honeywell Tuxedo Touch WIFI security/home automation controller (TUXWIFIS/TUXWIFIW), talking to it entirely over your local network - no Total Connect Comfort cloud account involved. Ported from the [heidrickla/Hubitat](https://github.com/heidrickla/Hubitat) driver of the same name.
+Local (no cloud) Home Assistant integration for the Honeywell Tuxedo Touch WIFI security controller (TUXWIFIS/TUXWIFIW): arm and disarm each partition, see the panel's keypad display, and get problem sensors for the panel and its link, all over your local network and with no Total Connect Comfort account.
 
-It gives you one `alarm_control_panel` entity per partition, with Arm Home (Stay), Arm Away, Arm Night and Disarm, using the reverse-engineered login and encryption flow documented in [docs/tuxedo_touch_api_notes.md](docs/tuxedo_touch_api_notes.md) - plus a sensor showing the panel's own keypad display, a problem sensor for the alarm panel reporting itself offline, and, on tuxweb, a problem sensor for the Tuxedo's link to the alarm panel (see [Supported functions](#supported-functions)).
-
-The panel **pushes** its state: the integration holds the unit's own event stream open, so an arm or a disarm at the keypad shows up in seconds, the exit-delay countdown is visible while it runs, and the firmware's `Not available` answer from its status cache does not reach the entity while the stream is connected. See [How it updates](#how-it-updates).
+| | |
+|---|---|
+| Entities | one `alarm_control_panel` per partition (Arm Home, Arm Away, Arm Night, Disarm), a keypad display sensor, a panel offline problem sensor, and on tuxweb an ECP link problem sensor and a Renew certificate button |
+| Updates | the panel pushes its state over its own event stream, so a change at the keypad shows in seconds; a 30 second poll backs it. See [How it updates](#how-it-updates) |
+| Protocol | the panel's reverse-engineered login and encryption flow, in [docs/tuxedo_touch_api_notes.md](docs/tuxedo_touch_api_notes.md); ported from the [Hubitat driver](https://github.com/heidrickla/Hubitat) of the same name |
 
 ## Screenshots
 
@@ -17,132 +19,6 @@ Setup asks for the panel's address and web login; port, HTTPS, keypad code, part
 ![The Tuxedo Touch device page with the partition and diagnostic sensors](docs/images/device.png)
 
 The device page, captured against the test suite's fake panel.
-
-## Supported devices
-
-| Device | Notes |
-|---|---|
-| Honeywell Tuxedo Touch WIFI (TUXWIFIS, TUXWIFIW) | Verified against firmware `TUXW_V5.3.21.0_VA`. Other V5.x releases are expected to behave the same. |
-| Tuxedo Touch on ~V4.x firmware | Not covered: the integration is built against V5.x. It always logs in first. |
-
-The panel behind the Tuxedo (a VISTA-series control) is not addressed directly; the Tuxedo's own web API is the only thing spoken to.
-
-## Firmware differences
-
-Everything this integration does works on **stock Honeywell firmware**, and that is the only assumption it makes. Nothing here requires a modified panel.
-
-The panel has no version, model or firmware endpoint of any kind — confirmed from the vendor's own `script/tuxapi.js`, where the whole API surface is enumerated. The firmware string is readable only on the unit's own screen. **So this integration cannot tell a stock panel from a patched vendor build, and therefore assumes the strictest case in every instance where behaviour differs.**
-
-| Behaviour | Stock firmware | Modified firmware |
-|---|---|---|
-| Failed web logins | Three disable **every** web account, permanently, with no timeout. Recovery needs someone at the touchscreen: account setup, Enable All, Apply. | Some builds allow five and clear themselves after five minutes. |
-| What this integration does | Spends **one** automatic login attempt per credential set and then waits for you — see [One login attempt, then it waits for you](#one-login-attempt-then-it-waits-for-you). | Identical. The safe behaviour is the same behaviour, so no detection is needed. |
-
-That table has one row because one row is all that differs between stock and a patched vendor build. It exists so the pattern is established: **if a capability needs a firmware this integration cannot detect, it is documented here as unavailable on stock rather than assumed present.** Any such capability has to be optional, detected before use, and absent without complaint — probing an unknown endpoint to find out what a panel does with it is not something this integration will do on someone else's alarm.
-
-### tuxweb, the replacement web server
-
-The one question the integration does ask is `GET /system_http_api/API_REV01/GetCapabilities`, once, when an entry is set up. Stock firmware answers it with its ordinary 404 for an unknown endpoint (measured, and permanent), and nothing else changes: the endpoint needs no session, no login is spent on the question, and the entry runs on the stock contract. A panel running **tuxweb** — the replacement panel web server developed alongside this integration — answers 200 with a JSON body whose `capabilities` list is the only thing branched on; the `firmware` and `contract` fields in it are for people, and a capability string this integration does not know is ignored. A panel that cannot be reached at all fails the question the way it would fail a poll: a setup retry, with nothing remembered from a connection that never happened.
-
-On tuxweb the same paths carry a simpler contract, and the client keeps a second path for it beside the stock one rather than papering over the difference:
-
-| | Stock firmware | tuxweb |
-|---|---|---|
-| Authentication | Challenge/HMAC login, a per-session AES key, `authtoken` and `identity` headers, a session cookie | A pre-shared bearer token, issued on the panel with `tuxweb --issue-token <label>` (64 hex characters) and sent as `Authorization: Bearer`. No login page, no key page, no AES. |
-| Event stream | Same path and frames, on the session cookie | Same path, byte-identical frames, on the bearer token |
-| Arm and disarm reply | 200 means the command was *sent*; what the panel did arrives on the stream | 200 means the panel *acted* (its state flipped); 504 means sent and not confirmed within eight seconds, which fails the call rather than leaving a state assumed |
-| Status read | The ECP-fed cache, which can answer `Not available` | The live state model the stream is fed from, carrying the armed flag |
-| A refused credential | Counts towards the three-strike lockout above; the integration stops and asks you | A 401. Nothing is counted and nothing locks, so the integration asks you for the current token and records no lockout |
-
-Issuing or revoking a token takes effect at once on tuxweb from firmware v17, and at tuxweb's next start on earlier builds.
-
-The token goes in the **tuxweb token** field, optional on every form and blank on every stock panel. Which of the two contracts a panel speaks comes from asking it, not from whether a token was typed: a token given to a stock panel is stored and not used, and a tuxweb panel given none is asked for one on the re-authentication card rather than failing to connect. The diagnostics download says which contract an entry is on (`firmware`) and what the panel declared (`capabilities`); the token itself is redacted like the password.
-
-**Stock is the default, and the answer is re-checked when it stops fitting.** The question is asked once at setup and the answer kept, with one exception: a refusal that is consistent with tuxweb no longer being there - a 401 on the token, the stream redirected to a login page, or a tuxweb path answering 404 - is asked about once more before it is believed, with the same GET and under the same rules (no session, no login, and a connection failure raised rather than read as an answer). A panel still declaring its capability list makes the refusal real, and it is reported exactly as above. A panel declaring none has gone back to stock under a running entry, and the entry talks to it as stock from its next request, with one warning in the log and no re-authentication card - the panel said nothing about the web credentials the entry also holds. One re-check per refusal and never a retry of the refused request, so a panel refusing a genuinely bad token cannot put the integration in a loop of questions; a stock entry is never re-asked, because a stock 401 is a session to renew; and a panel moving *to* tuxweb still takes a reload of the entry.
-
-### HTTPS
-
-With Use HTTPS on, how the connection is made follows the firmware.
-
-- **Stock firmware**: the integration connects the way the panel's built-in certificate and TLS stack require, as it always has.
-- **tuxweb**: the first time the integration reaches the panel, it takes the certificate authority the panel presents and keeps it only after a second request verifies the panel's certificate against it, host name included. From then on every connection to that panel - status, commands and the event stream - is verified against that authority, and nothing falls back to an unverified connection. A new entry stores the authority when it is created, with nothing to enter.
-- **After a firmware update**: an entry set up while the panel ran stock firmware stores no authority on its own. When it finds the panel running tuxweb - on its next start, or when the panel answers again after the update's restart - it checks the authority the panel presents the same way and raises the **Tuxedo Touch (...) runs the updated firmware, and its certificate can be trusted** repair, and goes on connecting as before until it is accepted. Opening it shows the authority's subject, issuer and SHA-256 fingerprint and when the panel's certificate expires; submitting stores the authority and reloads the entry, which from then on verifies every connection. A reconfigure or reauthentication does not store the authority either; only this repair does. An entry with no tuxweb token is asked for one on the same form. A panel whose certificate does not verify against the authority it presents raises no repair.
-- **A changed certificate**: if the panel later presents a certificate that authority did not issue, its status, commands and event stream stop, no login is sent, and the entry raises the **Tuxedo Touch presents a certificate this entry does not trust** repair. Opening it shows the certificate authority the panel presents now - subject, issuer, SHA-256 fingerprint - and when the panel's certificate expires; submitting stores the new authority and reloads the entry. If the panel has gone back to stock firmware, the repair offers to remove the stored authority instead.
-
-The diagnostics download reports `tls` as `verified`, `legacy` (stock firmware, or a tuxweb panel whose certificate could not be verified against the authority it presents) or `plain` (HTTP), and with a stored authority its subject and SHA-256 fingerprint. `trust_pending` is true while the firmware-update repair is waiting to be accepted.
-
-### The panel's certificate, issued by Home Assistant
-
-A panel running tuxweb over HTTPS that declares the `certificate_install` capability can be given its certificate by Home Assistant, with no commands to run. On stock firmware, over plain HTTP, or on a tuxweb panel that does not declare the capability, none of this appears and nothing changes.
-
-- **The button**: the panel's device gets a **Renew certificate** button, under its configuration entities. Pressing it has Home Assistant issue the panel a new certificate and install it: the first time, Home Assistant creates a certificate authority for this entry and keeps it, and every later certificate comes from the same authority. The certificate names the panel's address and lasts 397 days; its private key goes to the panel once and is not kept. The entry then trusts the new authority and reloads, and every connection is verified against it. The button works only once the entry verifies the panel (see above), because the new key is sent on that connection. The authority is stored before the certificate is sent, and every connection already trusts it beside the one pinned, so the panel's next certificate verifies even if its answer is lost on the way, and the next press uses the same authority. If the panel refuses the certificate, the error names the reason - for example `tls_not_configured`, `key_mismatch` or `write_failed` - and the panel keeps its certificate and the entry its pin.
-- **Who can press it**: Home Assistant cannot limit a button to administrators, so any user who can see the device can press it. All it does is replace the panel's own certificate with a new one from the same authority.
-- **Automatic renewal**: Home Assistant renews the certificate by itself when the panel's address changes (DHCP discovery or a reconfigure) and the panel still presents the certificate it issued for the old address, and when the certificate the panel presents expires within 30 days. A certificate Home Assistant issued that has already expired is renewed the same way, when the entry starts or by the daily check; as for a move, the new certificate and key go only over a connection to that exact certificate, so the panel has to prove it holds that certificate's key and only its name and dates are not compared. The expiry is checked when the entry starts and then once a day, never on every poll. A renewal that fails logs one warning and raises the **Tuxedo Touch could not renew the panel's certificate** repair, which says why; after the panel refuses a certificate, Home Assistant does not send it one again by itself, across restarts too: an entry that cannot start keeps retrying, but only reads the panel's certificate. Submitting the repair tries again whether or not the entry is loaded, and so does pressing Renew certificate while it is. The refusal also ends when the daily check finds no renewal due. The repair goes away when a renewal succeeds, when the panel no longer declares `certificate_install`, when the daily check finds the certificate needs no renewal, and with the entry.
-- **Trusting it on a computer**: once Home Assistant has created the entry's authority, the entry's options (the Configure button) offer **Trust the panel on a computer**. It shows the authority's subject and SHA-256 fingerprint and a link to download it, valid for five minutes and only for an administrator. On Windows, open the downloaded file, choose Install Certificate and place it in Trusted Root Certification Authorities. On macOS, open it in Keychain Access and set it to Always Trust. Firefox keeps its own list: import the file in its certificate settings, under Authorities. Closing the form changes nothing.
-
-The diagnostics download reports `certificate_install` (whether the panel declared it), `ca_issued_by_home_assistant`, the authority's subject and fingerprint under `home_assistant_ca`, and `cert_not_after`. The authority's private key is never in it.
-
-## Supported functions
-
-One `alarm_control_panel` entity per configured partition, named **Partition N** under the device **Honeywell Tuxedo Touch**. A new entity gets the entity id `alarm_control_panel.honeywell_tuxedo_touch_partition_1`; an entity already in the registry keeps the entity id it has.
-
-| Panel status (`tuxedo_status` attribute) | Entity state |
-|---|---|
-| Ready To Arm, Ready Fault, Not Ready, Not Ready Fault | `disarmed` |
-| Armed Stay, Armed Stay Fault | `armed_home` |
-| Armed Away, Armed Away Fault | `armed_away` |
-| Armed Night, Armed Night Fault, Armed Instant, Armed Instant Fault | `armed_night` |
-| `NN  Secs Remaining` (exit delay) | `arming` |
-| Entry Delay Active | `pending` |
-| Not Ready Alarm, Armed Stay Alarm, Armed Away Alarm, Armed Night Alarm, Armed Instant Alarm | `triggered` |
-| `Not available` | `unavailable` - the panel's status cache was empty, and only the 30 s poll can ever see this; see [How it updates](#how-it-updates) |
-| Anything else | `unknown` |
-
-The table applies to whichever of the two sources in [How it updates](#how-it-updates) reported the state. `Ready To Arm` and the exit-delay countdown are the texts that have been observed arriving on the push stream; the armed spellings are the ones the 30 s poll returns, and the stream is assumed to spell them the same way. If it turns out not to, the stream still says whether the partition is armed, and the poll is let through to name the mode - the state stays right, at the poll's granularity.
-
-Commands are the alarm panel domain's own actions: `alarm_control_panel.alarm_arm_home` (Stay), `alarm_arm_away`, `alarm_arm_night` and `alarm_disarm`. Each takes an optional `code` of digits only; without one the keypad code stored at setup is used. A code holding anything but digits is refused before a request is built. There are no actions, triggers or conditions of this integration's own.
-
-The entity carries four attributes:
-
-| Attribute | What it is |
-|---|---|
-| `tuxedo_status` | the panel's own status string, as reported |
-| `tuxedo_color` | the colour the panel showed it in: `green`, `red` or `yellow`, **lower case whichever source reported it** (the poll's own word is `Green`, and is lower-cased on the way in) |
-| `tuxedo_source` | where it came from: `stream` (the panel pushed it), `poll` (the 30 s status read) or `assumed` (a command the panel accepted but neither source reported) |
-| `arming_seconds_remaining` | seconds left of the exit delay while the state is `arming`, `null` otherwise |
-
-### The keypad display
-
-`sensor.honeywell_tuxedo_touch_keypad_display`, a diagnostic entity under the same device, shows the panel's own two-line keypad LCD as the event stream carries it. It is the one place the panel says which zone is faulted **by name**, and the `Check`, bypass, trouble and AC-loss text nothing else exposes. The state is the two lines joined with a single space, whitespace collapsed - `****DISARMED**** Ready to Arm`, say - and the attributes are `line_1` and `line_2` as the panel drew them and `raw`, the record as it arrived. A state longer than Home Assistant's 255-character limit is cut, with the full text still in the attributes.
-
-Two things to know, both measured on a live arm and disarm:
-
-- **During an exit delay the LCD repaints every ~2 s** (`May Exit Now  60`, then 58, 56 ...), so the sensor changes state at that rate for the length of the delay. That is normal and bounded. If the recorder churn bothers you the answer is a recorder `exclude` for this entity, not a slower sensor: a dropped repaint is a wrong display.
-- **The LCD's countdown and the alarm entity's are different numbers, by design.** The LCD shows a 60-second "exit now" window while the status frame counts the whole exit delay, so the two disagree throughout arming. `arming_seconds_remaining` is the countdown; this sensor is the panel's words. Do not derive one from the other.
-
-The sensor is `unavailable` whenever the stream is down - the text has no other source, so a line from before a drop is a line nothing is vouching for - and `unknown` from the moment the stream is back until the panel next draws. On stock firmware the panel sends its display only while someone has its own `/console.html` page open, so there the sensor mostly reads `unknown`; tuxweb holds that mode on.
-
-### The ECP link
-
-`binary_sensor.honeywell_tuxedo_touch_ecp_link`, a diagnostic `problem` sensor under the same device, is `on` for as long as the Tuxedo says it has lost its ECP link to the VISTA panel behind it - the condition that takes the alarm entity `unavailable` (see [Troubleshooting](#troubleshooting)). An unavailable alarm entity is not something an automation can notify on; this is. It is `unavailable` while the stream is down, because the stream is the only thing that can see the link, and on a relay-fed entry also while the panel's own poll is failing.
-
-**It exists only on tuxweb**, which declares the `panel_link_state` capability. The same marker does arrive on stock firmware, as a side effect of the vendor's producer, and the integration acts on it there too - but nothing on stock promises it, and a problem sensor reading `off` because the promise was never made would look exactly like one reading `off` because the link is fine. The diagnostics download reports `ecp_link_down` on every firmware.
-
-The link-down marker is the `-1` status code the Tuxedo's own status producer writes when it cannot hear the panel. On tuxweb the sensor needs firmware v16 or later, which prints that code signed.
-
-### The panel's own online state
-
-`binary_sensor.honeywell_tuxedo_touch_panel_offline`, a second diagnostic `problem` sensor, is `on` while the VISTA reports **itself** as not online - the panel answering the Tuxedo's status poll with its busy, downloading or offline state - and `off` once it reports online again. This is a different fact from the ECP link: that sensor says whether the Tuxedo can *hear* the panel, this one what the panel *says about itself*, and the firmware sets the two independently, so a panel can be talking and offline, or silent and, as far as anyone last knew, online. An automation that wants "the alarm is not fully in service" watches both. While it is `on`, the `panel_online_status` attribute carries the panel's own code (`2`..`4`, or `-1` when the link is down at the same time), and the alarm entity keeps following the status text, which is the panel's real prompt.
-
-It exists on **both** firmwares: the record it reads is the vendor's own producer, put on the wire by stock and by tuxweb alike, so there is no promise to gate on. Like the link sensor it is `unavailable` while the stream is down. On tuxweb it needs firmware v16 or later, which relays the record.
-
-## Use cases
-
-- Arm away when the last person leaves and disarm when the first arrives, with the keypad code stored so automations need not carry it.
-- Arm home at bedtime from a dashboard tile or a voice assistant, and be told if the panel refused because a zone was faulted.
-- Notify a phone when the panel goes into alarm, from a Tuxedo that has no keypad bus interface (Envisalink or similar) attached.
-- Keep the Tuxedo's lighting, thermostat and lock features out of Home Assistant while still owning the alarm from it - only security is implemented here.
-- Count the exit delay down on a dashboard, or hold a "leaving the house" scene until `arming_seconds_remaining` reaches zero - the panel pushes it once a second.
 
 ## Requirements
 
@@ -235,65 +111,6 @@ All of this needs Home Assistant to see the lease, which means it is on the pane
 
 Settings -> Devices & Services -> Honeywell Tuxedo Touch -> the entry's menu -> Delete. That removes the entry, its device, its entity and any repair notification it raised. Nothing is written to the panel at any point, so there is nothing to undo on the unit; the web login account you used stays as it was.
 
-## How it updates
-
-**The panel pushes its state, and that is what the entity shows.** As soon as an entry is set up, the integration opens one long-lived request to the panel's event stream and holds it open for the life of the entry. The panel reports partition status on it as it happens - an arm, a disarm, and the exit-delay countdown a second at a time - so a change made at the keypad reaches Home Assistant in seconds rather than at the next poll. The `tuxedo_source` attribute says `stream` when the state came from there.
-
-The 30-second status read does two smaller jobs: it is the first read at setup, which is what proves the address, the scheme and the credentials, and it is the fallback whenever the stream is not connected. While the stream is delivering, what the poll reads is ignored rather than written over the pushed status - with one exception, described below.
-
-The panel's `GetSecurityStatus` endpoint reads a cache its firmware can fill only from a message on the alarm bus, and answers the literal `Not available` while that cache is empty; on a quiet house that can last hours. The event stream does not read that cache, so on firmware that has the stream the condition does not reach the entity. On firmware without the stream, a poll answering `Not available` is a failed read, not a state, on the first poll after a load as much as on the hundredth.
-
-The entity is available while **either** source is working, and unavailable only when both are down - so a poll answering `Not available` while the stream is up is not an outage of anything. The stream counts once it has something to show rather than the moment its socket opens: an entry that loads during a `Not available` spell stays `unavailable` for the second or two before the first pushed status, instead of going `unknown` with nothing behind it. When the stream drops it reconnects on its own, with a wait that doubles up to five minutes and resets the moment a connection comes up; the first status poll that reaches the panel after polls had failed ends the wait, so a panel back from an outage has its stream back within one poll; the log gets one line when it goes and one when it returns. A panel whose firmware has no such endpoint answers 404, the stream stops asking, and the integration runs on the poll alone.
-
-### Arming and disarming
-
-Arm and disarm answer HTTP 200 with an empty body: the panel says what it did on the event stream, seconds later, and not in the reply. So a command waits for the panel's own report, for up to eight seconds. If none arrives, the integration polls; if the poll cannot show the change either, the entity shows the state that was asked for and marks it `assumed` in `tuxedo_source`, because nothing confirmed it. The next real status from either source replaces it. A poll that was already in flight when the command went out is discarded rather than allowed to flip the entity back.
-
-On a panel running tuxweb the reply itself is evidence: 200 is sent only once the panel has been seen to act, and a command it did not act on within eight seconds comes back as 504 and fails the call with that reason — nothing is assumed. The stream and the poll still come first, because they name the mode and the reply does not; when neither can speak, the state that was asked for is shown with `tuxedo_source` set to `command` rather than `assumed`, because the panel confirmed it.
-
-### When the two sources disagree
-
-The stream says outright whether the partition is armed, but never in which mode - the mode comes from the display text. A display text this integration does not recognise therefore settles nothing, and that is the one case where the poll's own reading is let through to settle it. Everything in the table under [Supported functions](#supported-functions) is recognised on both sources; a firmware spelling a mode some other way would take this path rather than showing `unknown` for ever.
-
-The entry loads through an outage of either kind. A panel that answers `Not available` has answered - address, port, scheme and credentials are all proven by that reply - so refusing to set the entry up would take the device, the entity and its history away for as long as it lasted.
-
-Requests go out on Home Assistant's own HTTP connection pool rather than a pool of this integration's own, and every client here - each entry's poller, and the checks the setup and reconfigure forms run - shares one pool key, so a check takes over the connection the poller left idle rather than opening a second one. Sharing the key is what makes the takeover possible; it does not by itself cap us at one connection, because two requests of ours that overlap in time are two connections. What keeps them from overlapping is the reconfigure form's stand-down: it unloads the entry, which stops the next poll, and waits for any poll already in flight to finish before the check dials the panel. That is the point rather than a detail: the unit serves one connection at a time and answers a second with silence, so anything of ours that opened its own would starve the poller instead of queueing behind it.
-
-The pool keeps an idle connection for fifteen seconds. A thirty-second poll therefore opens a fresh one each time and pays for the panel's slow legacy TLS handshake once per poll, and for the second half of every interval nothing of ours is polling the panel.
-
-The event stream is a second connection and it is held open permanently, which sounds like exactly the contention described above and is not: the panel's stream endpoint is measurably not subject to that limit. Two clients have each held a stream while commands went out on a separate request, all three served at once, and six connect-disconnect cycles on one session reclaimed their slot every time. So the stream can be held while the poll, a setup check and the panel's own web UI all work. Unloading an entry cancels it and waits for the cancellation, so a returned unload still means nothing of ours is on the panel - which is what the reconfigure form relies on before it dials.
-
-## Repairs
-
-Six conditions cannot be cleared by retrying, so they arrive as repair notifications under Settings -> System -> Repairs rather than as log lines.
-
-| Notification | What it does |
-|---|---|
-| **Tuxedo Touch needs HTTPS** | The panel redirected the API to HTTPS because "Secured Web Server Access" is on. Opening the notification and submitting turns on Use HTTPS for that entry, moves port 80 to 443 (any other port is left as you set it) and reloads the integration. |
-| **Two Tuxedo Touch entries reach one panel** | Two entries reach the same panel and partition - by different addresses, or by the same address on ports 80 and 443 - so only one of them can hold the panel's identity. The notification names both entries; remove whichever you do not want and the other adopts the panel's MAC on the panel's next DHCP lease. |
-| **Tuxedo Touch presents a certificate this entry does not trust** | A tuxweb panel presented a certificate that the certificate authority stored for the entry did not issue. Opening the notification shows the authority the panel presents now and its fingerprint; submitting trusts it and reloads the integration, or, for a panel back on stock firmware, removes the stored authority. See [HTTPS](#https). |
-| **Tuxedo Touch (...) runs the updated firmware, and its certificate can be trusted** | An entry set up on stock firmware found the panel running tuxweb, and the certificate authority the panel presents verifies its certificate. Opening the notification shows the authority and its fingerprint, and asks for a tuxweb token if the entry has none; submitting stores the authority and reloads the integration, after which every connection is verified. See [HTTPS](#https). |
-| **Tuxedo Touch could not renew the panel's certificate** | Home Assistant tried to renew the certificate it issued to the panel - because the panel's address changed or its certificate expires within 30 days - and the panel refused it or could not be reached. The notification names the reason. After a refusal nothing is sent again on its own, across restarts too. Put the cause right, then open the notification and submit it, which reloads the entry and asks the panel once more; Renew certificate on the panel's device does the same while the entry is loaded. See [The panel's certificate, issued by Home Assistant](#the-panels-certificate-issued-by-home-assistant). |
-| **Tuxedo Touch is refusing the stored credentials** | Credentials that used to work are being refused, most often because the web password was changed at the keypad. It stands beside the re-authentication card and carries what the card has no room for: that Home Assistant has stopped trying deliberately, and that guessing is itself the danger. See [One login attempt, then it waits for you](#one-login-attempt-then-it-waits-for-you). |
-
-They disappear on their own when the condition goes - including when you fix the panel's HTTPS setting from the touchscreen instead, or re-authenticate successfully - and when the entry is deleted.
-
-## One login attempt, then it waits for you
-
-**Home Assistant makes at most one automatic login attempt per set of credentials, and then stops until you give it different ones.** Not one per poll, not one per stream reconnect and not one per restart: one, for the life of those credentials.
-
-The panel counts failed web logins and acts on the count. On unpatched firmware **three failed logins disable every web account it has** - permanently, with no timeout and no self-clear. The only way back is at the unit: Setup, then the account screen, re-enable web access, Enable All, Apply. Patched firmware allows five and clears itself after five minutes, and the panel publishes its version nowhere a client can read, so this integration behaves as though every panel is the unforgiving kind.
-
-A longer retry interval would not do instead. Anything that retries automatically reaches three eventually; only stopping avoids it. So when the panel refuses the stored credentials - a web password changed at the keypad, an account disabled - on a poll, an arm, a disarm or the event stream, the poll stops, the event stream stops rather than backing off, the refusal is written on the config entry at once so a restart or reload spends nothing either, and Home Assistant asks you.
-
-At the keyboard that means:
-
-- **Submitting the credentials that are already stored is answered without asking the panel.** They are the ones it has refused, so sending them again would cost an attempt and learn nothing.
-- **Each different username or password you submit costs exactly one attempt.** Type the one you believe is right rather than working through a list.
-- **Reconfigure works as a way back too**, on the same terms: it probes once when you change something the login depends on, and a probe the panel accepts clears the entry's refused state. Changing only the partition or the keypad code probes nothing and changes nothing here.
-- If you restored the *same* password at the panel, neither form will re-test it - by design, since it is the one the panel refused. Delete the entry and add it again, which logs in once as any new entry does.
-- If the panel refuses credentials you are sure of, its web accounts are most likely disabled already. Re-enable web access at the touchscreen. Waiting five minutes and trying once more helps only on patched firmware, where the lockout clears itself.
-
 ## Examples
 
 Arm away when everyone has left, disarm when the first person is home:
@@ -384,6 +201,191 @@ automation:
             to leave.
 ```
 
+## Supported devices
+
+| Device | Notes |
+|---|---|
+| Honeywell Tuxedo Touch WIFI (TUXWIFIS, TUXWIFIW) | Verified against firmware `TUXW_V5.3.21.0_VA`. Other V5.x releases are expected to behave the same. |
+| Tuxedo Touch on ~V4.x firmware | Not covered: the integration is built against V5.x. It always logs in first. |
+
+The panel behind the Tuxedo (a VISTA-series control) is not addressed directly; the Tuxedo's own web API is the only thing spoken to.
+
+## Firmware differences
+
+Everything this integration does works on **stock Honeywell firmware**, and that is the only assumption it makes. Nothing here requires a modified panel.
+
+The panel has no version, model or firmware endpoint of any kind — confirmed from the vendor's own `script/tuxapi.js`, where the whole API surface is enumerated. The firmware string is readable only on the unit's own screen. **So this integration cannot tell a stock panel from a patched vendor build, and therefore assumes the strictest case in every instance where behaviour differs.**
+
+| Behaviour | Stock firmware | Modified firmware |
+|---|---|---|
+| Failed web logins | Three disable **every** web account, permanently, with no timeout. Recovery needs someone at the touchscreen: account setup, Enable All, Apply. | Some builds allow five and clear themselves after five minutes. |
+| What this integration does | Spends **one** automatic login attempt per credential set and then waits for you — see [One login attempt, then it waits for you](#one-login-attempt-then-it-waits-for-you). | Identical. The safe behaviour is the same behaviour, so no detection is needed. |
+
+That table has one row because one row is all that differs between stock and a patched vendor build. It exists so the pattern is established: **if a capability needs a firmware this integration cannot detect, it is documented here as unavailable on stock rather than assumed present.** Any such capability has to be optional, detected before use, and absent without complaint — probing an unknown endpoint to find out what a panel does with it is not something this integration will do on someone else's alarm.
+
+### tuxweb, the replacement web server
+
+The one question the integration does ask is `GET /system_http_api/API_REV01/GetCapabilities`, once, when an entry is set up. Stock firmware answers it with its ordinary 404 for an unknown endpoint (measured, and permanent), and nothing else changes: the endpoint needs no session, no login is spent on the question, and the entry runs on the stock contract. A panel running **tuxweb** — the replacement panel web server developed alongside this integration — answers 200 with a JSON body whose `capabilities` list is the only thing branched on; the `firmware` and `contract` fields in it are for people, and a capability string this integration does not know is ignored. A panel that cannot be reached at all fails the question the way it would fail a poll: a setup retry, with nothing remembered from a connection that never happened.
+
+On tuxweb the same paths carry a simpler contract, and the client keeps a second path for it beside the stock one rather than papering over the difference:
+
+| | Stock firmware | tuxweb |
+|---|---|---|
+| Authentication | Challenge/HMAC login, a per-session AES key, `authtoken` and `identity` headers, a session cookie | A pre-shared bearer token, issued on the panel with `tuxweb --issue-token <label>` (64 hex characters) and sent as `Authorization: Bearer`. No login page, no key page, no AES. |
+| Event stream | Same path and frames, on the session cookie | Same path, byte-identical frames, on the bearer token |
+| Arm and disarm reply | 200 means the command was *sent*; what the panel did arrives on the stream | 200 means the panel *acted* (its state flipped); 504 means sent and not confirmed within eight seconds, which fails the call rather than leaving a state assumed |
+| Status read | The ECP-fed cache, which can answer `Not available` | The live state model the stream is fed from, carrying the armed flag |
+| A refused credential | Counts towards the three-strike lockout above; the integration stops and asks you | A 401. Nothing is counted and nothing locks, so the integration asks you for the current token and records no lockout |
+
+Issuing or revoking a token takes effect at once on tuxweb from firmware v17, and at tuxweb's next start on earlier builds.
+
+The token goes in the **tuxweb token** field, optional on every form and blank on every stock panel. Which of the two contracts a panel speaks comes from asking it, not from whether a token was typed: a token given to a stock panel is stored and not used, and a tuxweb panel given none is asked for one on the re-authentication card rather than failing to connect. The diagnostics download says which contract an entry is on (`firmware`) and what the panel declared (`capabilities`); the token itself is redacted like the password.
+
+**Stock is the default, and the answer is re-checked when it stops fitting.** The question is asked once at setup and the answer kept, with one exception: a refusal that is consistent with tuxweb no longer being there - a 401 on the token, the stream redirected to a login page, or a tuxweb path answering 404 - is asked about once more before it is believed, with the same GET and under the same rules (no session, no login, and a connection failure raised rather than read as an answer). A panel still declaring its capability list makes the refusal real, and it is reported exactly as above. A panel declaring none has gone back to stock under a running entry, and the entry talks to it as stock from its next request, with one warning in the log and no re-authentication card - the panel said nothing about the web credentials the entry also holds. One re-check per refusal and never a retry of the refused request, so a panel refusing a genuinely bad token cannot put the integration in a loop of questions; a stock entry is never re-asked, because a stock 401 is a session to renew; and a panel moving *to* tuxweb still takes a reload of the entry.
+
+### HTTPS
+
+With Use HTTPS on, how the connection is made follows the firmware.
+
+- **Stock firmware**: the integration connects the way the panel's built-in certificate and TLS stack require, as it always has.
+- **tuxweb**: the first time the integration reaches the panel, it takes the certificate authority the panel presents and keeps it only after a second request verifies the panel's certificate against it, host name included. From then on every connection to that panel - status, commands and the event stream - is verified against that authority, and nothing falls back to an unverified connection. A new entry stores the authority when it is created, with nothing to enter.
+- **After a firmware update**: an entry set up while the panel ran stock firmware stores no authority on its own. When it finds the panel running tuxweb - on its next start, or when the panel answers again after the update's restart - it checks the authority the panel presents the same way and raises the **Tuxedo Touch (...) runs the updated firmware, and its certificate can be trusted** repair, and goes on connecting as before until it is accepted. Opening it shows the authority's subject, issuer and SHA-256 fingerprint and when the panel's certificate expires; submitting stores the authority and reloads the entry, which from then on verifies every connection. A reconfigure or reauthentication does not store the authority either; only this repair does. An entry with no tuxweb token is asked for one on the same form. A panel whose certificate does not verify against the authority it presents raises no repair.
+- **A changed certificate**: if the panel later presents a certificate that authority did not issue, its status, commands and event stream stop, no login is sent, and the entry raises the **Tuxedo Touch presents a certificate this entry does not trust** repair. Opening it shows the certificate authority the panel presents now - subject, issuer, SHA-256 fingerprint - and when the panel's certificate expires; submitting stores the new authority and reloads the entry. If the panel has gone back to stock firmware, the repair offers to remove the stored authority instead.
+
+The diagnostics download reports `tls` as `verified`, `legacy` (stock firmware, or a tuxweb panel whose certificate could not be verified against the authority it presents) or `plain` (HTTP), and with a stored authority its subject and SHA-256 fingerprint. `trust_pending` is true while the firmware-update repair is waiting to be accepted.
+
+### The panel's certificate, issued by Home Assistant
+
+A panel running tuxweb over HTTPS that declares the `certificate_install` capability can be given its certificate by Home Assistant, with no commands to run. On stock firmware, over plain HTTP, or on a tuxweb panel that does not declare the capability, none of this appears and nothing changes.
+
+- **The button**: the panel's device gets a **Renew certificate** button, under its configuration entities. Pressing it has Home Assistant issue the panel a new certificate and install it: the first time, Home Assistant creates a certificate authority for this entry and keeps it, and every later certificate comes from the same authority. The certificate names the panel's address and lasts 397 days; its private key goes to the panel once and is not kept. The entry then trusts the new authority and reloads, and every connection is verified against it. The button works only once the entry verifies the panel (see above), because the new key is sent on that connection. The authority is stored before the certificate is sent, and every connection already trusts it beside the one pinned, so the panel's next certificate verifies even if its answer is lost on the way, and the next press uses the same authority. If the panel refuses the certificate, the error names the reason - for example `tls_not_configured`, `key_mismatch` or `write_failed` - and the panel keeps its certificate and the entry its pin.
+- **Who can press it**: The button refuses a signed-in user who is not an administrator; an automation or script can press it. All it does is replace the panel's own certificate with a new one from the same authority.
+- **Automatic renewal**: Home Assistant renews the certificate by itself when the panel's address changes (DHCP discovery or a reconfigure) and the panel still presents the certificate it issued for the old address, and when the certificate the panel presents expires within 30 days. A certificate Home Assistant issued that has already expired is renewed the same way, when the entry starts or by the daily check; as for a move, the new certificate and key go only over a connection to that exact certificate, so the panel has to prove it holds that certificate's key and only its name and dates are not compared. The expiry is checked when the entry starts and then once a day, never on every poll. A renewal that fails logs one warning and raises the **Tuxedo Touch could not renew the panel's certificate** repair, which says why; after the panel refuses a certificate, Home Assistant does not send it one again by itself, across restarts too: an entry that cannot start keeps retrying, but only reads the panel's certificate. Submitting the repair tries again whether or not the entry is loaded, and so does pressing Renew certificate while it is. The refusal also ends when the daily check finds no renewal due. The repair goes away when a renewal succeeds, when the panel no longer declares `certificate_install`, when the daily check finds the certificate needs no renewal, and with the entry.
+- **Trusting it on a computer**: once Home Assistant has created the entry's authority, the entry's options (the Configure button) offer **Trust the panel on a computer**. It shows the authority's subject and SHA-256 fingerprint and a link to download it, valid for five minutes and only for an administrator. On Windows, open the downloaded file, choose Install Certificate and place it in Trusted Root Certification Authorities. On macOS, open it in Keychain Access and set it to Always Trust. Firefox keeps its own list: import the file in its certificate settings, under Authorities. Closing the form changes nothing.
+
+The diagnostics download reports `certificate_install` (whether the panel declared it), `ca_issued_by_home_assistant`, the authority's subject and fingerprint under `home_assistant_ca`, and `cert_not_after`. The authority's private key is never in it.
+
+## Supported functions
+
+One `alarm_control_panel` entity per configured partition, named **Partition N** under the device **Honeywell Tuxedo Touch**. A new entity gets the entity id `alarm_control_panel.honeywell_tuxedo_touch_partition_1`; an entity already in the registry keeps the entity id it has.
+
+| Panel status (`tuxedo_status` attribute) | Entity state |
+|---|---|
+| Ready To Arm, Ready Fault, Not Ready, Not Ready Fault | `disarmed` |
+| Armed Stay, Armed Stay Fault | `armed_home` |
+| Armed Away, Armed Away Fault | `armed_away` |
+| Armed Night, Armed Night Fault, Armed Instant, Armed Instant Fault | `armed_night` |
+| `NN  Secs Remaining` (exit delay) | `arming` |
+| Entry Delay Active | `pending` |
+| Not Ready Alarm, Armed Stay Alarm, Armed Away Alarm, Armed Night Alarm, Armed Instant Alarm | `triggered` |
+| `Not available` | `unavailable` - the panel's status cache was empty, and only the 30 s poll can ever see this; see [How it updates](#how-it-updates) |
+| Anything else | `unknown` |
+
+The table applies to whichever of the two sources in [How it updates](#how-it-updates) reported the state. `Ready To Arm` and the exit-delay countdown are the texts that have been observed arriving on the push stream; the armed spellings are the ones the 30 s poll returns, and the stream is assumed to spell them the same way. If it turns out not to, the stream still says whether the partition is armed, and the poll is let through to name the mode - the state stays right, at the poll's granularity.
+
+Commands are the alarm panel domain's own actions: `alarm_control_panel.alarm_arm_home` (Stay), `alarm_arm_away`, `alarm_arm_night` and `alarm_disarm`. Each takes an optional `code` of digits only; without one the keypad code stored at setup is used. A code holding anything but digits is refused before a request is built. There are no actions, triggers or conditions of this integration's own.
+
+The entity carries four attributes:
+
+| Attribute | What it is |
+|---|---|
+| `tuxedo_status` | the panel's own status string, as reported |
+| `tuxedo_color` | the colour the panel showed it in: `green`, `red` or `yellow`, **lower case whichever source reported it** (the poll's own word is `Green`, and is lower-cased on the way in) |
+| `tuxedo_source` | where it came from: `stream` (the panel pushed it), `poll` (the 30 s status read) or `assumed` (a command the panel accepted but neither source reported) |
+| `arming_seconds_remaining` | seconds left of the exit delay while the state is `arming`, `null` otherwise |
+
+### The keypad display
+
+`sensor.honeywell_tuxedo_touch_keypad_display`, a diagnostic entity under the same device, shows the panel's own two-line keypad LCD as the event stream carries it. It is the one place the panel says which zone is faulted **by name**, and the `Check`, bypass, trouble and AC-loss text nothing else exposes. The state is the two lines joined with a single space, whitespace collapsed - `****DISARMED**** Ready to Arm`, say - and the attributes are `line_1` and `line_2` as the panel drew them and `raw`, the record as it arrived. A state longer than Home Assistant's 255-character limit is cut, with the full text still in the attributes.
+
+Two things to know, both measured on a live arm and disarm:
+
+- **During an exit delay the LCD repaints every ~2 s** (`May Exit Now  60`, then 58, 56 ...), so the sensor changes state at that rate for the length of the delay. That is normal and bounded. If the recorder churn bothers you the answer is a recorder `exclude` for this entity, not a slower sensor: a dropped repaint is a wrong display.
+- **The LCD's countdown and the alarm entity's are different numbers, by design.** The LCD shows a 60-second "exit now" window while the status frame counts the whole exit delay, so the two disagree throughout arming. `arming_seconds_remaining` is the countdown; this sensor is the panel's words. Do not derive one from the other.
+
+The sensor is `unavailable` whenever the stream is down - the text has no other source, so a line from before a drop is a line nothing is vouching for - and `unknown` from the moment the stream is back until the panel next draws. On stock firmware the panel sends its display only while someone has its own `/console.html` page open, so there the sensor mostly reads `unknown`; tuxweb holds that mode on.
+
+### The ECP link
+
+`binary_sensor.honeywell_tuxedo_touch_ecp_link`, a diagnostic `problem` sensor under the same device, is `on` for as long as the Tuxedo says it has lost its ECP link to the VISTA panel behind it - the condition that takes the alarm entity `unavailable` (see [Troubleshooting](#troubleshooting)). An unavailable alarm entity is not something an automation can notify on; this is. It is `unavailable` while the stream is down, because the stream is the only thing that can see the link, and on a relay-fed entry also while the panel's own poll is failing.
+
+**It exists only on tuxweb**, which declares the `panel_link_state` capability. The same marker does arrive on stock firmware, as a side effect of the vendor's producer, and the integration acts on it there too - but nothing on stock promises it, and a problem sensor reading `off` because the promise was never made would look exactly like one reading `off` because the link is fine. The diagnostics download reports `ecp_link_down` on every firmware.
+
+The link-down marker is the `-1` status code the Tuxedo's own status producer writes when it cannot hear the panel. On tuxweb the sensor needs firmware v16 or later, which prints that code signed.
+
+### The panel's own online state
+
+`binary_sensor.honeywell_tuxedo_touch_panel_offline`, a second diagnostic `problem` sensor, is `on` while the VISTA reports **itself** as not online - the panel answering the Tuxedo's status poll with its busy, downloading or offline state - and `off` once it reports online again. This is a different fact from the ECP link: that sensor says whether the Tuxedo can *hear* the panel, this one what the panel *says about itself*, and the firmware sets the two independently, so a panel can be talking and offline, or silent and, as far as anyone last knew, online. An automation that wants "the alarm is not fully in service" watches both. While it is `on`, the `panel_online_status` attribute carries the panel's own code (`2`..`4`, or `-1` when the link is down at the same time), and the alarm entity keeps following the status text, which is the panel's real prompt.
+
+It exists on **both** firmwares: the record it reads is the vendor's own producer, put on the wire by stock and by tuxweb alike, so there is no promise to gate on. Like the link sensor it is `unavailable` while the stream is down. On tuxweb it needs firmware v16 or later, which relays the record.
+
+## Use cases
+
+- Arm away when the last person leaves and disarm when the first arrives, with the keypad code stored so automations need not carry it.
+- Arm home at bedtime from a dashboard tile or a voice assistant, and be told if the panel refused because a zone was faulted.
+- Notify a phone when the panel goes into alarm, from a Tuxedo that has no keypad bus interface (Envisalink or similar) attached.
+- Keep the Tuxedo's lighting, thermostat and lock features out of Home Assistant while still owning the alarm from it - only security is implemented here.
+- Count the exit delay down on a dashboard, or hold a "leaving the house" scene until `arming_seconds_remaining` reaches zero - the panel pushes it once a second.
+
+## How it updates
+
+**The panel pushes its state, and that is what the entity shows.** As soon as an entry is set up, the integration opens one long-lived request to the panel's event stream and holds it open for the life of the entry. The panel reports partition status on it as it happens - an arm, a disarm, and the exit-delay countdown a second at a time - so a change made at the keypad reaches Home Assistant in seconds rather than at the next poll. The `tuxedo_source` attribute says `stream` when the state came from there.
+
+The 30-second status read does two smaller jobs: it is the first read at setup, which is what proves the address, the scheme and the credentials, and it is the fallback whenever the stream is not connected. While the stream is delivering, what the poll reads is ignored rather than written over the pushed status - with one exception, described below.
+
+The panel's `GetSecurityStatus` endpoint reads a cache its firmware can fill only from a message on the alarm bus, and answers the literal `Not available` while that cache is empty; on a quiet house that can last hours. The event stream does not read that cache, so on firmware that has the stream the condition does not reach the entity. On firmware without the stream, a poll answering `Not available` is a failed read, not a state, on the first poll after a load as much as on the hundredth.
+
+The entity is available while **either** source is working, and unavailable only when both are down - so a poll answering `Not available` while the stream is up is not an outage of anything. The stream counts once it has something to show rather than the moment its socket opens: an entry that loads during a `Not available` spell stays `unavailable` for the second or two before the first pushed status, instead of going `unknown` with nothing behind it. When the stream drops it reconnects on its own, with a wait that doubles up to five minutes and resets the moment a connection comes up; the first status poll that reaches the panel after polls had failed ends the wait, so a panel back from an outage has its stream back within one poll; the log gets one line when it goes and one when it returns. A panel whose firmware has no such endpoint answers 404, the stream stops asking, and the integration runs on the poll alone.
+
+### Arming and disarming
+
+Arm and disarm answer HTTP 200 with an empty body: the panel says what it did on the event stream, seconds later, and not in the reply. So a command waits for the panel's own report, for up to eight seconds. If none arrives, the integration polls; if the poll cannot show the change either, the entity shows the state that was asked for and marks it `assumed` in `tuxedo_source`, because nothing confirmed it. The next real status from either source replaces it. A poll that was already in flight when the command went out is discarded rather than allowed to flip the entity back.
+
+On a panel running tuxweb the reply itself is evidence: 200 is sent only once the panel has been seen to act, and a command it did not act on within eight seconds comes back as 504 and fails the call with that reason — nothing is assumed. The stream and the poll still come first, because they name the mode and the reply does not; when neither can speak, the state that was asked for is shown with `tuxedo_source` set to `command` rather than `assumed`, because the panel confirmed it.
+
+### When the two sources disagree
+
+The stream says outright whether the partition is armed, but never in which mode - the mode comes from the display text. A display text this integration does not recognise therefore settles nothing, and that is the one case where the poll's own reading is let through to settle it. Everything in the table under [Supported functions](#supported-functions) is recognised on both sources; a firmware spelling a mode some other way would take this path rather than showing `unknown` for ever.
+
+The entry loads through an outage of either kind. A panel that answers `Not available` has answered - address, port, scheme and credentials are all proven by that reply - so refusing to set the entry up would take the device, the entity and its history away for as long as it lasted.
+
+Requests go out on Home Assistant's own HTTP connection pool rather than a pool of this integration's own, and every client here - each entry's poller, and the checks the setup and reconfigure forms run - shares one pool key, so a check takes over the connection the poller left idle rather than opening a second one. Sharing the key is what makes the takeover possible; it does not by itself cap us at one connection, because two requests of ours that overlap in time are two connections. What keeps them from overlapping is the reconfigure form's stand-down: it unloads the entry, which stops the next poll, and waits for any poll already in flight to finish before the check dials the panel. That is the point rather than a detail: the unit serves one connection at a time and answers a second with silence, so anything of ours that opened its own would starve the poller instead of queueing behind it.
+
+The pool keeps an idle connection for fifteen seconds. A thirty-second poll therefore opens a fresh one each time and pays for the panel's slow legacy TLS handshake once per poll, and for the second half of every interval nothing of ours is polling the panel.
+
+The event stream is a second connection and it is held open permanently, which sounds like exactly the contention described above and is not: the panel's stream endpoint is measurably not subject to that limit. Two clients have each held a stream while commands went out on a separate request, all three served at once, and six connect-disconnect cycles on one session reclaimed their slot every time. So the stream can be held while the poll, a setup check and the panel's own web UI all work. Unloading an entry cancels it and waits for the cancellation, so a returned unload still means nothing of ours is on the panel - which is what the reconfigure form relies on before it dials.
+
+## Repairs
+
+Six conditions cannot be cleared by retrying, so they arrive as repair notifications under Settings -> System -> Repairs rather than as log lines.
+
+| Notification | What it does |
+|---|---|
+| **Tuxedo Touch needs HTTPS** | The panel redirected the API to HTTPS because "Secured Web Server Access" is on. Opening the notification and submitting turns on Use HTTPS for that entry, moves port 80 to 443 (any other port is left as you set it) and reloads the integration. |
+| **Two Tuxedo Touch entries reach one panel** | Two entries reach the same panel and partition - by different addresses, or by the same address on ports 80 and 443 - so only one of them can hold the panel's identity. The notification names both entries; remove whichever you do not want and the other adopts the panel's MAC on the panel's next DHCP lease. |
+| **Tuxedo Touch presents a certificate this entry does not trust** | A tuxweb panel presented a certificate that the certificate authority stored for the entry did not issue. Opening the notification shows the authority the panel presents now and its fingerprint; submitting trusts it and reloads the integration, or, for a panel back on stock firmware, removes the stored authority. See [HTTPS](#https). |
+| **Tuxedo Touch (...) runs the updated firmware, and its certificate can be trusted** | An entry set up on stock firmware found the panel running tuxweb, and the certificate authority the panel presents verifies its certificate. Opening the notification shows the authority and its fingerprint, and asks for a tuxweb token if the entry has none; submitting stores the authority and reloads the integration, after which every connection is verified. See [HTTPS](#https). |
+| **Tuxedo Touch could not renew the panel's certificate** | Home Assistant tried to renew the certificate it issued to the panel - because the panel's address changed or its certificate expires within 30 days - and the panel refused it or could not be reached. The notification names the reason. After a refusal nothing is sent again on its own, across restarts too. Put the cause right, then open the notification and submit it, which reloads the entry and asks the panel once more; Renew certificate on the panel's device does the same while the entry is loaded. See [The panel's certificate, issued by Home Assistant](#the-panels-certificate-issued-by-home-assistant). |
+| **Tuxedo Touch is refusing the stored credentials** | Credentials that used to work are being refused, most often because the web password was changed at the keypad. It stands beside the re-authentication card and carries what the card has no room for: that Home Assistant has stopped trying deliberately, and that guessing is itself the danger. See [One login attempt, then it waits for you](#one-login-attempt-then-it-waits-for-you). |
+
+They disappear on their own when the condition goes - including when you fix the panel's HTTPS setting from the touchscreen instead, or re-authenticate successfully - and when the entry is deleted.
+
+## One login attempt, then it waits for you
+
+**Home Assistant makes at most one automatic login attempt per set of credentials, and then stops until you give it different ones.** Not one per poll, not one per stream reconnect and not one per restart: one, for the life of those credentials.
+
+The panel counts failed web logins and acts on the count. On unpatched firmware **three failed logins disable every web account it has** - permanently, with no timeout and no self-clear. The only way back is at the unit: Setup, then the account screen, re-enable web access, Enable All, Apply. Patched firmware allows five and clears itself after five minutes, and the panel publishes its version nowhere a client can read, so this integration behaves as though every panel is the unforgiving kind.
+
+A longer retry interval would not do instead. Anything that retries automatically reaches three eventually; only stopping avoids it. So when the panel refuses the stored credentials - a web password changed at the keypad, an account disabled - on a poll, an arm, a disarm or the event stream, the poll stops, the event stream stops rather than backing off, the refusal is written on the config entry at once so a restart or reload spends nothing either, and Home Assistant asks you.
+
+At the keyboard that means:
+
+- **Submitting the credentials that are already stored is answered without asking the panel.** They are the ones it has refused, so sending them again would cost an attempt and learn nothing.
+- **Each different username or password you submit costs exactly one attempt.** Type the one you believe is right rather than working through a list.
+- **Reconfigure works as a way back too**, on the same terms: it probes once when you change something the login depends on, and a probe the panel accepts clears the entry's refused state. Changing only the partition or the keypad code probes nothing and changes nothing here.
+- If you restored the *same* password at the panel, neither form will re-test it - by design, since it is the one the panel refused. Delete the entry and add it again, which logs in once as any new entry does.
+- If the panel refuses credentials you are sure of, its web accounts are most likely disabled already. Re-enable web access at the touchscreen. Waiting five minutes and trying once more helps only on patched firmware, where the lockout clears itself.
+
 ## Known limitations
 
 - Only security arm/disarm/status is implemented. The panel's API also exposes lighting, thermostat, door lock, scene, and garage door control, which this integration does not implement.
@@ -447,4 +449,14 @@ Changes are recorded in [CHANGELOG.md](CHANGELOG.md).
 
 ## Quality scale
 
-Built to Home Assistant's Integration Quality Scale, tracked rule by rule in [`quality_scale.yaml`](custom_components/tuxedo_touch/quality_scale.yaml) with a reason on every exemption and on every rule still marked `todo`. `tools/validate_local.py` checks the file against the pinned rule list, so a rule that is simply missing fails rather than reading as complete. The scale is a core-integration concept; a custom integration builds to the rules and is not scored.
+Built to Home Assistant's Integration Quality Scale, tracked rule by rule in [`quality_scale.yaml`](custom_components/tuxedo_touch/quality_scale.yaml) with a reason on every exemption. `tools/validate_local.py` checks the file against the pinned rule list, so a rule that is simply missing fails rather than reading as complete. The scale is a core-integration concept; a custom integration builds to the rules and is not scored.
+
+## Links
+
+| | |
+|---|---|
+| Panel API notes | [docs/tuxedo_touch_api_notes.md](docs/tuxedo_touch_api_notes.md) |
+| Push stream evidence | [docs/push-stream-evidence.md](docs/push-stream-evidence.md) |
+| Changes | [CHANGELOG.md](CHANGELOG.md) |
+| Contributing | [Development](#development) |
+| License | [LICENSE](LICENSE) |

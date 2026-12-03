@@ -4,6 +4,17 @@ Notable changes to this integration, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+## [0.10.3] - 2026-12-03
+
+### Fixed
+
+- The Renew certificate button refuses a signed-in user who is not an administrator, as an administrator-only action should; a press from an automation or script still works. A test presses it as the owner and as a member of `system-users` and asserts `Unauthorized`.
+
+### Changed
+
+- The README opens with a one-line description and the entities at a glance, then the requirements, the install steps and an example, and ends with a links table.
+- The setup and device screenshots are retaken from Home Assistant 2026.11 in the dark theme, the device page against the test suite's fake panel.
+
 ## [0.10.2] - 2026-11-26
 
 ### Fixed

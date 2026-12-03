@@ -5,7 +5,7 @@ from __future__ import annotations
 from homeassistant.components.button import ButtonEntity
 from homeassistant.const import EntityCategory, Platform
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, Unauthorized, UnknownUser
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
@@ -61,7 +61,23 @@ class TuxedoRenewCertificate(TuxedoTouchEntity, ButtonEntity):
         super().__init__(coordinator, entry)
         self._attr_unique_id = unique_id
 
+    async def _require_administrator(self) -> None:
+        """Replacing the panel's certificate is administrator work.
+
+        A press with no user (an automation or script) passes, as a service
+        call without one does; a press by a signed-in user needs an admin.
+        """
+        context = self._context
+        if context is None or context.user_id is None:
+            return
+        user = await self.hass.auth.async_get_user(context.user_id)
+        if user is None:
+            raise UnknownUser(context=context)
+        if not user.is_admin:
+            raise Unauthorized(context=context, entity_id=self.entity_id)
+
     async def async_press(self) -> None:
+        await self._require_administrator()
         try:
             await self.coordinator.async_renew_certificate()
         except CertificateRenewalFailed as err:

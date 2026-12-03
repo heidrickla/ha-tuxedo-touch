@@ -24,3 +24,9 @@ brand/preview/
 .coverage
 htmlcov/
 settings.local.json
+
+AGENTS.md
+CLAUDE.md
+.cursorrules
+CONTRIBUTING.md
+.claude/

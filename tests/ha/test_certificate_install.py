@@ -34,8 +34,9 @@ from homeassistant.const import (
     CONF_PORT,
     CONF_USERNAME,
 )
+from homeassistant.core import Context
 from homeassistant.data_entry_flow import FlowResultType
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, Unauthorized
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.setup import async_setup_component
@@ -492,6 +493,38 @@ async def test_pressing_installs_moves_the_pin_and_reloads(hass, tls, tls_tuxweb
     assert reloaded.last_update_success
     assert tls_tuxweb.login_attempts == 0
     assert tls_tuxweb.login_page_requests == 0
+
+
+async def test_only_an_administrator_presses_the_button(hass, tls, tls_tuxweb):
+    """The owner and an automation may renew the certificate; a member of
+    system-users is refused and nothing reaches the panel."""
+    entry = _entry(tls_tuxweb, panel_ca=tls["panel"].authority.pem)
+    await _setup(hass, entry)
+    owner = await hass.auth.async_create_user("Owner")
+    member = await hass.auth.async_create_user("Household", group_ids=["system-users"])
+    assert owner.is_admin
+    assert not member.is_admin
+
+    with pytest.raises(Unauthorized):
+        await hass.services.async_call(
+            "button",
+            "press",
+            {"entity_id": BUTTON},
+            blocking=True,
+            context=Context(user_id=member.id),
+        )
+    assert tls_tuxweb.install_requests == 0
+
+    await hass.services.async_call(
+        "button",
+        "press",
+        {"entity_id": BUTTON},
+        blocking=True,
+        context=Context(user_id=owner.id),
+    )
+    await hass.async_block_till_done()
+    assert tls_tuxweb.install_requests == 1
+    await _settled(hass, entry)
 
 
 async def test_connections_verify_while_the_panel_switches(hass, tls, tls_tuxweb):
