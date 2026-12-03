@@ -62,11 +62,9 @@ class TuxedoPanelOffline(TuxedoTouchEntity, BinarySensorEntity):
     code) or silent and, as far as anyone knew, online (a 21 with -1). An
     automation that wants "the alarm is not fully in service" wants both.
 
-    Stated plainly: no capture from this panel holds a 22. The record's
-    shape was read out of the vendor's handler and reproduced by tuxweb from
-    v16, and the vendor firmware has emitted it since long before this
-    integration; what has not happened is the VISTA going offline while
-    anyone was recording. The raw code the frame carried is in diagnostics.
+    The record's shape comes from the firmware and tuxweb reproduces it from
+    v16 (docs/push-stream-evidence.md); it has not yet been seen on a live
+    stream. The raw code the frame carried is in diagnostics.
     """
 
     _attr_translation_key = "panel_offline"

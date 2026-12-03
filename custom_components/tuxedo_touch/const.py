@@ -235,9 +235,8 @@ def issue_id(key: str, entry_id: str) -> str:
 # map here lets the coordinator - which must not import a platform module -
 # ask whether a display text names a state at all.
 #
-# One map serves BOTH sources. Only "Ready To Arm" and the exit-delay
-# countdown have been captured on the push stream; the armed spellings below
-# are GetSecurityStatus's, and the stream is ASSUMED to match them - an
+# One map serves BOTH sources. The armed spellings below are
+# GetSecurityStatus's, and the stream is ASSUMED to match them - an
 # assumption, not an observation. Nothing rests on it: a streamed text this
 # map does not know settles nothing, so the coordinator lets the poll through
 # to name the mode rather than guessing. See

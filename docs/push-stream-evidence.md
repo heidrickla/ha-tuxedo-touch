@@ -54,3 +54,12 @@ Barracuda's handler for the 22 (`0xd9c4`) formats `%d%s%d%s%s%s%d` with the repl
 | `CKeyPadWin::sltHandleUserCodeAccepted` and `...Declined` are absent from that class's `qt_static_metacall` dispatch table while 20 sibling slots are present | `/tuxedo` |
 
 The last row is about reception, not emission: it is evidence against the local keypad being the trigger, not proof. Which surface, if any, posts these messages is open; a live test through the virtual keypad would settle it.
+
+## Observations the code comments used to carry
+
+- Field 2 of a status frame was read as the partition number until 0.4.2, which was wrong. It is the value the panel's own `/eventhandler.html` page calls `panelStatusCode`: a capture of that page taken at the same instant as a frame answered `curStatus = "21:a1Ready To Arm:1"` while the frame read `0:21:1:fe:\xfe1Ready To Arm:2`, so the page's `panelStatusCode` is field 2.
+- The frame's trailing `:2` is neither the code nor the colour. The vendor's formatter (`%d%s%d%s%d%s%x%s%s%s%d`) ends with `getQuickArmStatus()`, the panel's quick-arm setting.
+- The close delimiter follows every part: 19 opening boundaries and 19 closes in one 2616-byte capture.
+- No capture from the panel holds a command-22 record. Its shape was read out of the vendor's handler and is reproduced by tuxweb from v16; the VISTA has not gone offline while a stream was being recorded.
+- Only "Ready To Arm" and the exit-delay countdown have been captured on the push stream. The armed spellings are those of `GetSecurityStatus`, and the stream is assumed to spell them the same way.
+- The wire format was first decoded byte-exact in the author's private protocol notes, with a reference reader; the endpoint list and the cache mechanism are in the same notes.

@@ -28,14 +28,8 @@ AC-loss text nothing else carries. Each has its own decoder, on purpose:
 the two shapes share a command id, and the guard that tells them apart is
 described at the console decoder.
 
-Wire format and the live capture behind it:
-`iot-protocol-tools/TUXEDO-HA-ENRICHMENT.md`, section "The push frame format,
-decoded byte-exact", with the reference reader in `tuxedo_push.py`; the
-endpoint list it belongs to is `TUXEDO-FINDINGS.md` section "The complete
-local API surface"; the cache mechanism it bypasses is `TUXEDO-FIRMWARE.md`
-section 6. See also ../../../docs/tuxedo_touch_api_notes.md, "The push
-stream", and ../../../docs/push-stream-evidence.md for the firmware evidence
-behind each layout.
+The evidence behind the wire format is in ../../../docs/push-stream-evidence.md
+and ../../../docs/tuxedo_touch_api_notes.md, "The push stream".
 """
 
 from __future__ import annotations
@@ -76,7 +70,7 @@ _LOGGER = logging.getLogger(__name__)
 # One event, in the two shapes the stream sends them:
 #   ['setCid', <connection id>]
 #   ['ud','SimpleDbgServer2ClientIntf','<field>',[<value>]]
-# The text is self-delimiting, which is what the live capture was parsed on.
+# The text is self-delimiting, so a frame is taken whole as soon as it is complete.
 FRAME_RE = re.compile(r"\['setCid',\s*-?\d+\]|\['ud',.*?\]\]", re.DOTALL)
 STATUS_TEXT_RE = re.compile(r"'statusMessageText',\s*\[\"(.*?)\"\]\]", re.DOTALL)
 SET_CID_RE = re.compile(r"\['setCid',\s*(-?\d+)\]")
@@ -108,10 +102,8 @@ CMD_UNSOLICITED = -1
 # flag byte.
 STATUS_CMDS = frozenset({CMD_PARTITION_STATUS, CMD_PANEL_OFFLINE, CMD_UNSOLICITED})
 # SERV_CONSOLE_MSG_BROADCAST: the panel's own keypad LCD, two lines, sent
-# while console mode is on. Read out of the vendor's type-20 handler, and the
-# id-20 record has since been seen on the live stream across an arm and a
-# disarm (docs/feature-spec-keypad-link-changedby.md, item 3); tuxweb emits
-# the same shape:
+# while console mode is on. tuxweb emits the same shape
+# (docs/push-stream-evidence.md, docs/feature-spec-keypad-link-changedby.md):
 #
 #     0:20:2<line 1>|<line 2>
 #     | |  |
@@ -229,15 +221,11 @@ def decode_status_frame(payload: str) -> PushStatus | None:
         |  +------------ command id
         +--------------- 0 in everything observed
 
-    Field 2 was read as the partition number until 0.4.2, which was wrong and
-    shipped. It is the value the panel's own /eventhandler.html page calls
-    panelStatusCode: a capture of that page taken at the same instant as a
-    frame answered `curStatus = "21:a1Ready To Arm:1"` while the frame read
-    `0:21:1:fe:\xfe1Ready To Arm:2` - so the page's panelStatusCode is field
-    2. The frame's trailing `:2` is neither the code nor the colour: the
-    vendor's formatter (`%d%s%d%s%d%s%x%s%s%s%d`) ends with getQuickArmStatus(),
-    the panel's quick-arm setting, which this integration ignores. Where the
-    partition went is answered in TuxedoPushStream's docstring.
+    Field 2 is the panel status code, not the partition number. The frame's
+    trailing `:2` is neither the code nor the colour; it is the panel's
+    quick-arm setting, which this integration ignores. Where the partition
+    went is answered in TuxedoPushStream's docstring. The evidence for both
+    is in docs/push-stream-evidence.md.
 
     The panel-offline record, command 22, is the same status from the same
     producer in a different layout - no hex field, and the code LAST:
@@ -254,11 +242,10 @@ def decode_status_frame(payload: str) -> PushStatus | None:
         +----------------------- 0
 
     Barracuda puts the code in the last field and follows the record with TWO
-    -1 copies where a 21 gets three; tuxweb v16 reproduces both. No capture
-    holds one, so the shape comes from the firmware
-    (docs/push-stream-evidence.md). Taking the code from the last field
-    for a 22 is safe against a colon inside the text; taking it from field 2
-    there would read the text.
+    -1 copies where a 21 gets three; tuxweb v16 reproduces both. The shape
+    comes from the firmware (docs/push-stream-evidence.md). Taking the code
+    from the last field for a 22 is safe against a colon inside the text;
+    taking it from field 2 there would read the text.
 
     The raw flag byte is what locates the display field, so the caller must
     have decoded the stream latin-1: utf-8 turns 0xFE/0xFF into U+FFFD and
@@ -392,15 +379,15 @@ class _FrameDecoder:
     The transport is multipart, and the boundary is what marks the end of a
     part; it is used here to keep the buffer bounded and to count parts. The
     frames are emitted as soon as their own text is complete rather than when
-    the closing boundary arrives, which is how the live capture was read: a
+    the closing boundary arrives: a
     firmware that spells the delimiter differently then still delivers state
     instead of stalling it.
 
     DO NOT REPLACE THIS WITH A REAL MULTIPART PARSER. It scans, and the
     scanning is load-bearing rather than incidental.
 
-    The panel emits the CLOSE delimiter after EVERY part - measured, 19 opening
-    boundaries and 19 closes in one 2616-byte capture:
+    The panel emits the CLOSE delimiter after EVERY part, as in this part
+    (the measurement is in docs/push-stream-evidence.md):
 
         --EH912ZZ
         Content-type: text/plain
@@ -956,7 +943,7 @@ class TuxedoPushStream:
             if _command_id_of(text) == CMD_CONSOLE:
                 # An id-20 record in a shape the console decoder did not
                 # take. Said at debug rather than dropped in silence, because
-                # the shape was read from the handler rather than captured,
+                # the shape comes from the firmware rather than a recording,
                 # and a line lost here is a line the keypad sensor never
                 # shows.
                 _LOGGER.debug("Console record in an unexpected shape: %r", frame)

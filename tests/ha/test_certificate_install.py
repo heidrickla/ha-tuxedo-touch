@@ -1525,6 +1525,36 @@ async def test_the_trust_step_shows_the_authority_and_a_signed_link(
     assert dict(entry.options) == options_before
 
 
+async def test_only_an_administrator_downloads_the_authority(
+    hass,
+    tls,
+    hass_client_no_auth,
+    hass_access_token,
+    hass_read_only_access_token,
+):
+    """The download is administrator work: a bearer token of a member of
+    system-users, and no token at all, are refused with 401 and the
+    certificate is served only to an administrator's token."""
+    await _issued_entry(hass, tls)
+    url = f"/api/tuxedo_touch/{ENTRY_ID}/ca.crt"
+    client = await hass_client_no_auth()
+
+    anonymous = await client.get(url)
+    assert anonymous.status == HTTPStatus.UNAUTHORIZED
+
+    member = await client.get(
+        url, headers={"Authorization": f"Bearer {hass_read_only_access_token}"}
+    )
+    assert member.status == HTTPStatus.UNAUTHORIZED
+    assert "BEGIN CERTIFICATE" not in await member.text()
+
+    owner = await client.get(
+        url, headers={"Authorization": f"Bearer {hass_access_token}"}
+    )
+    assert owner.status == HTTPStatus.OK
+    assert await owner.text() == tls["own_cert"]
+
+
 async def test_the_trust_step_aborts_before_an_authority_exists(hass, config_entry):
     config_entry.add_to_hass(hass)
     menu = await hass.config_entries.options.async_init(config_entry.entry_id)

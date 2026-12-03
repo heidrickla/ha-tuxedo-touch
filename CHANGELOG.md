@@ -4,6 +4,16 @@ Notable changes to this integration, newest first. The format follows [Keep a Ch
 
 ## [Unreleased]
 
+## [0.10.4] - 2026-12-03
+
+### Changed
+
+- The code comments in `push.py`, `binary_sensor.py` and `const.py` no longer carry capture and firmware evidence or paths into private notes; the observations they held are in `docs/push-stream-evidence.md`. No behavior changed.
+
+### Tests
+
+- A test downloads the entry's certificate authority with an administrator's token, a system-users member's token and no token, and asserts that only the administrator receives it.
+
 ## [0.10.3] - 2026-12-03
 
 ### Fixed
