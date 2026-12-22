@@ -99,7 +99,7 @@ jobs:
         run: |
           python -m venv .venv
           .venv/bin/python -m pip install --quiet "uv==0.11.31"
-          .venv/bin/python -m uv pip install --quiet --python .venv/bin/python \
+          .venv/bin/python -m uv pip install -c constraints.txt --quiet --python .venv/bin/python \
             "mypy==1.18.2" "pytest-homeassistant-custom-component==0.13.357"
 
       # A check() script rather than pytest functions, so running it directly
