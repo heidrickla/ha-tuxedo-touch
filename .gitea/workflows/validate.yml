@@ -31,11 +31,12 @@ jobs:
       # the runner's toolcache Python carries other repos' packages.
       # Pinned: an unpinned linter makes CI non-reproducible, and this exact
       # failure has already been paid for once on the sleepiq repo.
+      # PyYAML 6.0.3 is the first with a wheel for Python 3.14; 6.0.2 was compiled on every run.
       - name: Install ruff and PyYAML (PINNED)
         timeout-minutes: 15
         run: |
-          python -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/python" -m pip install --quiet "ruff==0.15.21" "PyYAML==6.0.2"
+          python -m venv --without-pip "$RUNNER_TEMP/venv"
+          python -m pip --python "$RUNNER_TEMP/venv/bin/python" install --quiet "ruff==0.15.21" "PyYAML==6.0.3"
           "$RUNNER_TEMP/venv/bin/python" -m ruff --version
 
       - name: Ruff

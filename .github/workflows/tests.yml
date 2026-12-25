@@ -65,9 +65,15 @@ jobs:
       # new code untested fails here rather than being noticed later.
       - name: Tests and coverage
         run: >
-          .venv/bin/python -m pytest tests -q
+          .venv/bin/python -m pytest tests -q -n auto --dist worksteal
           --cov=custom_components/tuxedo_touch --cov-report=term-missing
           --cov-fail-under=95
+
+      # mypy reads all of Home Assistant; its cache lets a later run read only what changed.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .mypy_cache
+          key: mypy-${{ runner.os }}-${{ hashFiles('.github/workflows/tests.yml', 'constraints.txt') }}
 
       # With Home Assistant installed this is the strict run that means
       # something. pyproject.toml carries no relaxations and no mypy override
