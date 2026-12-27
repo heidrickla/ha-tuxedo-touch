@@ -28,8 +28,21 @@ jobs:
 
       # Home Assistant 2026.x needs Python 3.14.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
         with:
           python-version: "3.14"
+
+      # The installed packages, their compiled bytecode and mypy's cache of them, kept between runs
+      # and keyed on the interpreter, constraints.txt and this file, which holds every pin. mypy
+      # still checks this repository's own files on every run: it compares their content.
+      - name: Packages and mypy cache
+        id: packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .venv
+            .mypy_cache
+          key: tests-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('constraints.txt', '.github/workflows/tests.yml') }}
 
       # 0.13.357 pins Home Assistant 2026.8.3, the release on the HA VM. It
       # brings pytest, pytest-cov, the asyncio and aiohttp plugins and PyYAML
@@ -40,6 +53,7 @@ jobs:
       # same packages as pip did (compared 2026-10-30) in a quarter of the
       # time; 0.11.31 is the uv the harness itself pins.
       - name: Install
+        if: steps.packages.outputs.cache-hit != 'true'
         run: |
           python -m venv .venv
           .venv/bin/python -m pip install "uv==0.11.31"
@@ -47,39 +61,44 @@ jobs:
             "mypy==1.18.2" "ruff==0.15.21" \
             "pytest-homeassistant-custom-component==0.13.357"
 
-      - name: Ruff check
-        run: .venv/bin/ruff check .
+      - run: echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
-      - name: Ruff format
-        run: .venv/bin/ruff format --check .
-
-      # A check() script rather than pytest functions: `pytest tests/` would
-      # collect nothing from it and report success. It exits non-zero on
-      # failure, so running it directly is the honest invocation.
-      - name: Pure tests
-        run: .venv/bin/python tests/test_api.py
-
-      # The whole suite under one coverage run: the Home Assistant layer in
-      # tests/ha and the client's request handling in tests/test_client_io.py.
-      # The gate is the quality scale's own number, so a change that leaves
-      # new code untested fails here rather than being noticed later.
-      - name: Tests and coverage
-        run: >
-          .venv/bin/python -m pytest tests -q -n auto --dist worksteal
-          --cov=custom_components/tuxedo_touch --cov-report=term-missing
-          --cov-fail-under=95
-
-      # mypy reads all of Home Assistant; its cache lets a later run read only what changed.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .mypy_cache
-          key: mypy-${{ runner.os }}-${{ hashFiles('.github/workflows/tests.yml', 'constraints.txt') }}
-
-      # With Home Assistant installed this is the strict run that means
-      # something. pyproject.toml carries no relaxations and no mypy override
-      # at all, and the validator step below fails if that changes.
-      - name: mypy strict
-        run: .venv/bin/python -m mypy custom_components/tuxedo_touch
-
-      - name: Offline validator
-        run: .venv/bin/python tools/validate_local.py
+      # Side by side on the runner's four processors. Each check runs to its end and prints its
+      # output, and any that fails fails the step.
+      #
+      # pure: a check() script rather than pytest functions: `pytest tests/` would collect nothing
+      # from it and report success. It exits non-zero on failure, so running it directly is the
+      # honest invocation.
+      # tests: the whole suite under one coverage run: the Home Assistant layer in tests/ha and the
+      # client's request handling in tests/test_client_io.py. The gate is the quality scale's own
+      # number, so a change that leaves new code untested fails here rather than being noticed later.
+      # mypy: with Home Assistant installed this is the strict run that means something. pyproject.toml
+      # carries no relaxations and no mypy override at all, and the validator fails if that changes.
+      - name: Lint, tests, types and the validator
+        run: |
+          out="$RUNNER_TEMP/checks"
+          mkdir -p "$out"
+          names=() pids=()
+          check() {
+            local name=$1
+            shift
+            "$@" > "$out/$name.log" 2>&1 &
+            names+=("$name")
+            pids+=($!)
+          }
+          check ruff sh -c 'ruff check . && ruff format --check .'
+          check pure python tests/test_api.py
+          check tests python -m pytest tests -q -n auto --dist worksteal \
+            --cov=custom_components/tuxedo_touch --cov-report=term-missing --cov-fail-under=95
+          check mypy python -m mypy custom_components/tuxedo_touch
+          check validator python tools/validate_local.py
+          failed=
+          for i in "${!pids[@]}"; do
+            if wait "${pids[$i]}"; then state=passed; else state=FAILED; failed=1; fi
+            echo "=== ${names[$i]} $state"
+            cat "$out/${names[$i]}.log"
+          done
+          if [ -n "$failed" ]; then
+            echo "::error::a check failed; its output is under FAILED above"
+            exit 1
+          fi

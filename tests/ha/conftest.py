@@ -67,6 +67,18 @@ PROBE = "custom_components.tuxedo_touch.api.TuxedoTouchClient.async_probe_capabi
 
 
 @pytest.fixture(autouse=True)
+async def enable_event_loop_debug() -> None:
+    """The plugin's loop checks without the call stack every future would record.
+
+    set_debug switches on the checks for callbacks on the wrong thread. get_debug is
+    what each new future and task asks before it walks the stack, a third of a run.
+    """
+    loop = asyncio.get_running_loop()
+    loop.set_debug(True)
+    loop.get_debug = lambda: False  # type: ignore[method-assign]
+
+
+@pytest.fixture(autouse=True)
 def auto_enable_custom_integrations(enable_custom_integrations):
     """Required for Home Assistant to load a custom component in tests."""
     return
